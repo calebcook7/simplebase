@@ -1,0 +1,140 @@
+name: simplebase
+
+services:
+  # ==========================================================================
+  # PostgreSQL 16 — Source of Truth
+  # ==========================================================================
+  simplebase-postgres:
+    build: .
+    image: ghcr.io/calebcook7/simplebase:latest
+    container_name: simplebase-postgres
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-simplebase}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRES_DB=${POSTGRES_DB:-simplebase}
+      - SIMPLEBASE_S3_ENDPOINT=${SIMPLEBASE_S3_ENDPOINT:-}
+      - SIMPLEBASE_S3_BUCKET=${SIMPLEBASE_S3_BUCKET:-}
+      - SIMPLEBASE_S3_ACCESS_KEY=${SIMPLEBASE_S3_ACCESS_KEY:-}
+      - SIMPLEBASE_S3_SECRET_KEY=${SIMPLEBASE_S3_SECRET_KEY:-}
+      - SIMPLEBASE_S3_REGION=${SIMPLEBASE_S3_REGION:-auto}
+      - SIMPLEBASE_BACKUP_RETENTION_DAYS=${SIMPLEBASE_BACKUP_RETENTION_DAYS:-7}
+      - SIMPLEBASE_EXT_PGVECTOR=${SIMPLEBASE_EXT_PGVECTOR:-false}
+      - SIMPLEBASE_EXT_TIMESCALEDB=${SIMPLEBASE_EXT_TIMESCALEDB:-false}
+      - SIMPLEBASE_EXT_POSTGIS=${SIMPLEBASE_EXT_POSTGIS:-false}
+    volumes:
+      - simplebase_pgdata:/var/lib/postgresql/data
+    networks:
+      - simplebase-net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-simplebase}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ==========================================================================
+  # PgBouncer — Connection Pooling
+  # ==========================================================================
+  simplebase-pgbouncer:
+    image: bitnami/pgbouncer:latest
+    container_name: simplebase-pgbouncer
+    restart: unless-stopped
+    depends_on:
+      simplebase-postgres:
+        condition: service_healthy
+    environment:
+      - POSTGRESQL_HOST=simplebase-postgres
+      - POSTGRESQL_PORT=5432
+      - POSTGRESQL_USERNAME=${POSTGRES_USER:-simplebase}
+      - POSTGRESQL_PASSWORD=${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      - POSTGRESQL_DATABASE=${POSTGRES_DB:-simplebase}
+      - PGBOUNCER_POOL_MODE=${SIMPLEBASE_PGBOUNCER_POOL_MODE:-transaction}
+      - PGBOUNCER_DEFAULT_POOL_SIZE=${SIMPLEBASE_PGBOUNCER_POOL_SIZE:-20}
+      - PGBOUNCER_MAX_CLIENT_CONN=${SIMPLEBASE_PGBOUNCER_MAX_CLIENT_CONN:-200}
+      - PGBOUNCER_IGNORE_STARTUP_PARAMETERS=extra_float_digits,search_path
+    ports:
+      - "6432:6432"
+    networks:
+      - simplebase-net
+
+  # ==========================================================================
+  # Dragonfly — Cache Layer (Redis-compatible)
+  # ==========================================================================
+  simplebase-dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    container_name: simplebase-dragonfly
+    restart: unless-stopped
+    command: >
+      dragonfly
+      --maxmemory=${SIMPLEBASE_CACHE_MAXMEMORY:-256mb}
+      --eviction_policy=allkeys-lru
+      --save_schedule=""
+    ports:
+      - "6379:6379"
+    networks:
+      - simplebase-net
+    profiles:
+      - ${SIMPLEBASE_CACHE_ENABLED:-default}
+
+  # ==========================================================================
+  # Backup Sidecar — WAL archiving + daily base backups
+  # ==========================================================================
+  simplebase-backup:
+    build: .
+    container_name: simplebase-backup
+    restart: unless-stopped
+    depends_on:
+      simplebase-postgres:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        source /etc/wal-g/env.sh 2>/dev/null || true
+        if [ -z "$$SIMPLEBASE_S3_ENDPOINT" ]; then
+          echo "SimpleBase Backup: S3 not configured — sleeping."
+          sleep infinity
+        fi
+        echo "SimpleBase Backup: Starting cron for schedule: $${SIMPLEBASE_BACKUP_SCHEDULE:-0 3 * * *}"
+        echo "$${SIMPLEBASE_BACKUP_SCHEDULE:-0 3 * * *} /scripts/backup-cron.sh >> /var/log/backup.log 2>&1" | crontab -
+        cron -f
+    environment:
+      - POSTGRES_USER=${POSTGRES_USER:-simplebase}
+      - POSTGRES_DB=${POSTGRES_DB:-simplebase}
+      - SIMPLEBASE_S3_ENDPOINT=${SIMPLEBASE_S3_ENDPOINT:-}
+      - SIMPLEBASE_S3_BUCKET=${SIMPLEBASE_S3_BUCKET:-}
+      - SIMPLEBASE_S3_ACCESS_KEY=${SIMPLEBASE_S3_ACCESS_KEY:-}
+      - SIMPLEBASE_S3_SECRET_KEY=${SIMPLEBASE_S3_SECRET_KEY:-}
+      - SIMPLEBASE_S3_REGION=${SIMPLEBASE_S3_REGION:-auto}
+      - SIMPLEBASE_BACKUP_SCHEDULE=${SIMPLEBASE_BACKUP_SCHEDULE:-0 3 * * *}
+      - SIMPLEBASE_BACKUP_RETENTION_DAYS=${SIMPLEBASE_BACKUP_RETENTION_DAYS:-7}
+    volumes:
+      - simplebase_pgdata:/var/lib/postgresql/data:ro
+    networks:
+      - simplebase-net
+
+  # ==========================================================================
+  # pgweb — Web Admin UI
+  # ==========================================================================
+  simplebase-ui:
+    image: sosedoff/pgweb:latest
+    container_name: simplebase-ui
+    restart: unless-stopped
+    depends_on:
+      simplebase-postgres:
+        condition: service_healthy
+    environment:
+      - PGWEB_DATABASE_URL=postgresql://${POSTGRES_USER:-simplebase}:${POSTGRES_PASSWORD:?}@simplebase-postgres:5432/${POSTGRES_DB:-simplebase}?sslmode=disable
+    ports:
+      - "8080:8081"
+    networks:
+      - simplebase-net
+    profiles:
+      - ${SIMPLEBASE_UI_ENABLED:-default}
+
+volumes:
+  simplebase_pgdata:
+    driver: local
+
+networks:
+  simplebase-net:
+    driver: bridge
