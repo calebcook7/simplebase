@@ -1,0 +1,16 @@
+# Environment
+.env
+
+# Data volumes
+pgdata/
+walarchive/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
