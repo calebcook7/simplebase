@@ -29,6 +29,13 @@ fi
 
 echo "=== SimpleBase Restore ==="
 
+# Verify Postgres is not running
+if [ -f "$PGDATA/postmaster.pid" ]; then
+    echo "ERROR: Postgres appears to be running (postmaster.pid exists)."
+    echo "Stop Postgres before restoring: docker compose stop simplebase-postgres"
+    exit 1
+fi
+
 # Clear existing data
 if [ -d "$PGDATA" ]; then
     echo "Clearing existing data directory..."

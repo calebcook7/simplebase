@@ -60,7 +60,12 @@ RUN wget -q https://github.com/wal-g/wal-g/releases/latest/download/wal-g-pg-ubu
 # Clean up build dependencies
 RUN apt-get purge -y --auto-remove \
     build-essential \
+    ca-certificates \
+    curl \
     git \
+    gnupg \
+    libcurl4-openssl-dev \
+    libssl-dev \
     postgresql-server-dev-16 \
     wget \
     && rm -rf /var/lib/apt/lists/*
@@ -74,6 +79,11 @@ COPY scripts/init-extensions.sh /docker-entrypoint-initdb.d/10-extensions.sh
 COPY scripts/init-backup.sh /docker-entrypoint-initdb.d/20-backup.sh
 
 RUN chmod +x /docker-entrypoint-initdb.d/*.sh
+
+# Copy backup and restore scripts
+COPY scripts/backup-cron.sh /scripts/backup-cron.sh
+COPY scripts/restore.sh /scripts/restore.sh
+RUN chmod +x /scripts/*.sh
 
 # Use custom config
 CMD ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
